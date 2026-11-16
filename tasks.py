@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 
 INDIA_TZ = ZoneInfo("Asia/Kolkata")
 MONEY = Decimal("0.01")
+ROOM_RENT_GST_THRESHOLD = Decimal("5000.00")
+ROOM_RENT_GST_RATE = Decimal("0.05")
 
 # Keep these service names aligned with the backend's billing configuration.
 AUTOMATED_IP_SERVICE_NAMES = [
@@ -44,6 +46,30 @@ def money(value):
         MONEY,
         rounding=ROUND_HALF_UP,
     )
+
+
+def calculate_automated_service_gst(service_name, daily_rate, quantity):
+    """
+    Calculate GST only for newly generated ROOM RENT line items.
+
+    The client-confirmed rule is per day's room rent:
+    - Daily rent <= ₹5,000: no GST.
+    - Daily rent > ₹5,000: 5% on the full daily rent.
+
+    The scheduler creates one room-rent row per service date.
+    """
+    normalized_name = str(service_name or "").strip().casefold()
+
+    if normalized_name != "room rent":
+        return Decimal("0.00")
+
+    daily_rate = money(daily_rate)
+    quantity = Decimal(str(quantity))
+
+    if daily_rate <= ROOM_RENT_GST_THRESHOLD:
+        return Decimal("0.00")
+
+    return money(daily_rate * quantity * ROOM_RENT_GST_RATE)
 
 
 def get_db_connection():
@@ -404,6 +430,11 @@ def run_automated_ip_billing_service(service_date):
                         rate = money(resolved["rate"])
                         quantity = Decimal("1.00")
                         amount = money(rate * quantity)
+                        gst_amount = calculate_automated_service_gst(
+                            service_name=resolved["service_name"],
+                            daily_rate=rate,
+                            quantity=quantity,
+                        )
 
                         cursor.execute(
                             """
@@ -427,7 +458,7 @@ def run_automated_ip_billing_service(service_date):
                             )
                             VALUES (
                                 %s, %s, %s, %s, %s, %s, %s,
-                                %s, %s, %s, %s, %s, %s, 0, %s, 0
+                                %s, %s, %s, %s, %s, %s, 0, %s, %s
                             )
                             RETURNING id
                             """,
@@ -446,6 +477,7 @@ def run_automated_ip_billing_service(service_date):
                                 quantity,
                                 amount,
                                 amount,
+                                gst_amount,
                             ),
                         )
 
@@ -466,7 +498,7 @@ def run_automated_ip_billing_service(service_date):
                             "amount": str(amount),
                             "discount_amount": "0.00",
                             "net_amount": str(amount),
-                            "gst_amount": "0.00",
+                            "gst_amount": str(gst_amount),
                         }
                         cursor.execute(
                             """
