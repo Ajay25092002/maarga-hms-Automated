@@ -48,19 +48,31 @@ def money(value):
     )
 
 
-def calculate_automated_service_gst(service_name, daily_rate, quantity):
+def calculate_automated_service_gst(
+    service_name,
+    daily_rate,
+    quantity,
+    room_type_name=None,
+):
     """
-    Calculate GST only for newly generated ROOM RENT line items.
+    Calculate GST for newly generated automated IP service line items.
 
-    The client-confirmed rule is per day's room rent:
+    Room Rent GST rules:
+    - PICU: always GST exempt, regardless of daily rent.
     - Daily rent <= ₹5,000: no GST.
     - Daily rent > ₹5,000: 5% on the full daily rent.
 
-    The scheduler creates one room-rent row per service date.
+    Non-Room-Rent services receive no GST from this function.
+    The scheduler creates one Room Rent row per service date.
     """
     normalized_name = str(service_name or "").strip().casefold()
+    normalized_room_type = str(room_type_name or "").strip().upper()
 
     if normalized_name != "room rent":
+        return Decimal("0.00")
+
+    # PICU is exempt regardless of the room-rent amount.
+    if normalized_room_type == "PICU":
         return Decimal("0.00")
 
     daily_rate = money(daily_rate)
@@ -434,6 +446,7 @@ def run_automated_ip_billing_service(service_date):
                             service_name=resolved["service_name"],
                             daily_rate=rate,
                             quantity=quantity,
+                            room_type_name=bill["room_type_name"],
                         )
 
                         cursor.execute(
